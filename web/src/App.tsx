@@ -1,8 +1,16 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiError, DEV_IDENTITIES, api, getApiKey, setApiKey } from "./api";
-import type { Topology } from "./types";
+import { toScene } from "./engine/adapt";
+import { thumbnails } from "./engine/area";
+import { classOf } from "./engine/core";
+import { CLASS_COLOR, TITLES, fmtDate } from "./i18n";
+import { DataCtx, type AppData, type Me } from "./store";
+import type { Change, Issue, Snapshot, Topology } from "./types";
+import { Icon } from "./ui/Icons";
+import Logo from "./ui/Logo";
+import Palette from "./ui/Palette";
 import AgentView from "./views/AgentView";
-import DomainMapView from "./views/DomainMapView";
+import AreaView from "./views/AreaView";
 import EvolutionView from "./views/EvolutionView";
 import HealthView from "./views/HealthView";
 import IssuesView from "./views/IssuesView";
@@ -12,90 +20,155 @@ import SourcesView from "./views/SourcesView";
 import UniverseView from "./views/UniverseView";
 
 type Route = { view: string; arg: string | null };
-
 const parse = (): Route => {
   const [view, ...rest] = window.location.hash.replace(/^#\/?/, "").split("/");
   return { view: view || "overview", arg: rest.length ? decodeURIComponent(rest.join("/")) : null };
 };
 
-const NAV: [string, string][] = [
-  ["overview", "Overview"], ["universe", "Universe"], ["health", "Health"], ["issues", "Issues"],
-  ["evolution", "Evolution"], ["sources", "Sources"], ["agent", "Agent access"],
-];
+const EXPLORE = ["overview", "universe", "health", "issues", "evolution"] as const;
+const PLATFORM = ["sources", "agent"] as const;
+
+const initials = (id: string) => id.replace(/^[a-z]+:/, "").split(/[-_.\s]/).map((s) => s[0]?.toUpperCase() ?? "").join("").slice(0, 2) || "?";
 
 export default function App() {
   const [route, setRoute] = useState<Route>(parse);
   const [key, setKey] = useState(getApiKey());
-  const [me, setMe] = useState<{ id: string; roles: string[]; groups: string[] } | null>(null);
+  const [me, setMe] = useState<Me | null>(null);
   const [topology, setTopology] = useState<Topology | null>(null);
+  const [prevTop, setPrevTop] = useState<Topology | null>(null);
+  const [snapshots, setSnapshots] = useState<Snapshot[]>([]);
+  const [changes, setChanges] = useState<Change[]>([]);
+  const [issues, setIssues] = useState<Issue[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
-  const [q, setQ] = useState("");
+  const [menu, setMenu] = useState(false);
+  const [palette, setPalette] = useState(false);
+  const [tick, setTick] = useState(0);
 
   useEffect(() => {
-    const on = () => setRoute(parse());
+    const on = () => { setRoute(parse()); setMenu(false); document.querySelector("main")?.scrollTo(0, 0); };
     window.addEventListener("hashchange", on);
     return () => window.removeEventListener("hashchange", on);
+  }, []);
+  useEffect(() => {
+    const on = (ev: KeyboardEvent) => { if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k") { ev.preventDefault(); setPalette((p) => !p); } };
+    window.addEventListener("keydown", on);
+    return () => window.removeEventListener("keydown", on);
   }, []);
   const go = useCallback((view: string, arg?: string | null) => {
     window.location.hash = "/" + view + (arg ? "/" + encodeURIComponent(arg) : "");
   }, []);
+  const reload = useCallback(() => setTick((t) => t + 1), []);
 
-  const load = useCallback(() => {
+  useEffect(() => {
+    let alive = true;
     setError(null);
-    api<{ id: string; roles: string[]; groups: string[] }>("/api/v1/me").then(setMe).catch(() => setMe(null));
+    api<Me>("/api/v1/me").then((m) => alive && setMe(m)).catch(() => alive && setMe(null));
     api<Topology>("/api/v1/topology?include_documents=true")
-      .then(setTopology)
-      .catch((e: ApiError) => { setTopology(null); setError(e.status === 404 ? "No topology snapshot yet. Run `kt demo` or `kt sync` first." : `${e.message}${e.traceId ? ` (trace ${e.traceId})` : ""}`); });
-  }, []);
-  useEffect(load, [key, load]);
+      .then((t) => { if (alive) setTopology(t); })
+      .catch((e: ApiError) => {
+        if (!alive) return;
+        setTopology(null);
+        setError(e.status === 404 ? "Brak snapshotu topologii. Uruchom najpierw `kt demo` albo `kt sync`." : `${e.message}${e.traceId ? ` (trace ${e.traceId})` : ""}`);
+      });
+    api<Issue[]>("/api/v1/issues?status=open,investigating,accepted").then((i) => alive && setIssues(i)).catch(() => alive && setIssues([]));
+    api<Snapshot[]>("/api/v1/snapshots?limit=10").then((s) => {
+      if (!alive) return;
+      setSnapshots(s);
+      if (s.length > 1) {
+        api<Topology>(`/api/v1/topology?snapshot_id=${s[1].snapshot_id}&include_documents=true`).then((t) => alive && setPrevTop(t)).catch(() => alive && setPrevTop(null));
+        api<{ changes: Change[] }>(`/api/v1/evolution/compare?from_snapshot_id=${s[1].snapshot_id}&to_snapshot_id=${s[0].snapshot_id}`)
+          .then((c) => alive && setChanges(c.changes)).catch(() => alive && setChanges([]));
+      } else { setPrevTop(null); setChanges([]); }
+    }).catch(() => alive && setSnapshots([]));
+    return () => { alive = false; };
+  }, [key, tick]);
 
-  const switchKey = (k: string) => { setApiKey(k); setKey(k); setSelected(null); };
-  const openArea = (k: string) => go("area", k);
-  const openIssue = (id: string) => go("issues", id);
+  const data = useMemo<AppData | null>(() => {
+    if (!topology) return null;
+    const scene = toScene(topology);
+    const prev = prevTop ? { topology: prevTop, scene: toScene(prevTop) } : null;
+    const nodeByKey = new Map(topology.nodes.map((n) => [n.stable_key, n]));
+    const nodeById = new Map(topology.nodes.map((n) => [n.id, n]));
+    return {
+      me, topology, scene, prev, snapshots, changes, issues,
+      thumbs: thumbnails(scene.areas),
+      prevThumbs: prev ? thumbnails(prev.scene.areas) : {},
+      areaByKey: new Map(scene.areas.map((a) => [a.key, a])),
+      nodeByKey,
+      areaOfIssue: (i) => (i.domain_id ? nodeById.get(i.domain_id) : undefined) ?? topology.nodes.find((n) => n.issue_ids.includes(i.id)),
+      go, reload,
+    };
+  }, [topology, prevTop, me, snapshots, changes, issues, go, reload]);
+
+  const switchKey = (k: string) => { setApiKey(k); setKey(k); setTopology(null); setPrevTop(null); };
+  const identity = DEV_IDENTITIES.find((d) => d.key === key);
+  const areaNav = data ? [...data.scene.areas].sort((a, b) => (a.health ?? 101) - (b.health ?? 101)) : [];
+  const high = issues.filter((i) => i.severity === "high").length;
+  const current = route.view === "area" ? "area/" + route.arg : route.view === "universe" ? "universe" : route.view;
+  const areaLabel = route.view === "area" && route.arg ? data?.nodeByKey.get(route.arg)?.label : null;
 
   let body: JSX.Element;
-  if (error) body = <div className="page"><h1>Knowledge Topology</h1><p className="error">{error}</p></div>;
-  else if (!topology) body = <div className="empty">Loading topology…</div>;
+  if (error) body = <div className="page"><div className="card"><h2>Knowledge Topology</h2><p className="error">{error}</p></div></div>;
+  else if (!data) body = <div className="loading"><Logo size={56} variant="full" /><span>Ładowanie topologii wiedzy…</span></div>;
   else switch (route.view) {
-    case "universe": body = <UniverseView topology={topology} selected={selected ?? route.arg} onSelect={setSelected} onOpenMap={openArea} onOpenIssue={openIssue} />; break;
-    case "area": body = route.arg ? <DomainMapView areaKey={route.arg} onOpenIssue={openIssue} onBack={() => go("universe", route.arg)} /> : <div />; break;
-    case "health": body = <HealthView topology={topology} onOpenArea={openArea} />; break;
-    case "issues": body = <IssuesView focusId={route.arg} onFocus={(id) => go("issues", id)} />; break;
+    case "universe": body = <UniverseView focus={route.arg} />; break;
+    case "area": body = route.arg ? <AreaView areaKey={route.arg} /> : <OverviewView />; break;
+    case "health": body = <HealthView />; break;
+    case "issues": body = <IssuesView focusId={route.arg} />; break;
     case "evolution": body = <EvolutionView />; break;
-    case "sources": body = <SourcesView isAdmin={!!me?.roles.includes("admin")} onRebuilt={load} />; break;
+    case "sources": body = <SourcesView isAdmin={!!me?.roles.includes("admin")} />; break;
     case "agent": body = <AgentView />; break;
-    case "search": body = <SearchView query={route.arg ?? ""} onOpenArea={openArea} onOpenIssue={openIssue} />; break;
-    default: body = <OverviewView topology={topology} onOpenArea={(k) => { setSelected(k); go("universe", k); }} onOpenIssue={openIssue} go={go} />;
+    case "search": body = <SearchView query={route.arg ?? ""} />; break;
+    default: body = <OverviewView />;
   }
 
   return (
-    <div className="app">
-      <header className="topbar">
-        <div className="brand"><img className="brand-mark" src="/favicon.svg" alt="" />KNOWLEDGE TOPOLOGY</div>
-        <form className="search" onSubmit={(e) => { e.preventDefault(); if (q.trim()) go("search", q.trim()); }}>
-          <input placeholder="Search knowledge, entities, documents…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search" />
-        </form>
-        {topology && <span className="pill ok">Synced · {new Date(topology.created_at).toLocaleDateString()}</span>}
-        <div className="identity">
-          <span>Viewing as</span>
-          <select value={DEV_IDENTITIES.some((d) => d.key === key) ? key : "custom"} aria-label="Identity"
-                  onChange={(e) => e.target.value === "custom" ? switchKey(prompt("API key") || key) : switchKey(e.target.value)}>
-            {DEV_IDENTITIES.map((d) => <option key={d.key} value={d.key}>{d.label}</option>)}
-            <option value="custom">Custom API key…</option>
-          </select>
-        </div>
-      </header>
-      <nav className="nav">
-        <div className="section">Explore</div>
-        {NAV.slice(0, 5).map(([v, l]) => (
-          <button key={v} className={route.view === v || (v === "universe" && route.view === "area") ? "active" : ""} onClick={() => go(v)}>{l}</button>
-        ))}
-        <div className="section">Platform</div>
-        {NAV.slice(5).map(([v, l]) => <button key={v} className={route.view === v ? "active" : ""} onClick={() => go(v)}>{l}</button>)}
-        <div className="foot">{me ? <>{me.id}<br />{me.groups.join(", ") || "no groups"}</> : "not authenticated"}</div>
-      </nav>
-      <main className="main">{body}</main>
-    </div>
+    <DataCtx.Provider value={data}>
+      <div className="app">
+        <aside className={`side${menu ? " open" : ""}`}>
+          <a className="logo" href="#/overview" aria-label="Knowledge Topology, przegląd">
+            <Logo size={34} variant="icon" />
+            <div><b>Knowledge Topology</b><small>Observatory</small></div>
+          </a>
+          <nav className="nav" aria-label="Główne">
+            <div className="grp">Eksploruj</div>
+            {EXPLORE.map((v) => {
+              const I = Icon[v];
+              return <a key={v} href={`#/${v}`} aria-current={current === v ? "page" : undefined}><I />{TITLES[v]}{v === "issues" && high > 0 && <span className="count">{high}</span>}</a>;
+            })}
+            {areaNav.length > 0 && <div className="grp">Obszary wiedzy</div>}
+            {areaNav.map((a) => (
+              <a key={a.key} className="area" href={`#/area/${a.key}`} aria-current={current === "area/" + a.key ? "page" : undefined}>
+                <i style={{ color: CLASS_COLOR[classOf(a)] }} /><span>{a.label}</span>
+              </a>
+            ))}
+            <div className="grp">Platforma</div>
+            {PLATFORM.map((v) => { const I = Icon[v]; return <a key={v} href={`#/${v}`} aria-current={current === v ? "page" : undefined}><I />{TITLES[v]}</a>; })}
+          </nav>
+          <div className="me">
+            <div className="avatar">{initials(me?.id ?? identity?.label ?? "?")}</div>
+            <div className="who">
+              <span>{me?.id ?? "niezalogowany"}</span>
+              <select aria-label="Przeglądaj jako" value={identity ? key : "custom"}
+                      onChange={(e) => e.target.value === "custom" ? switchKey(prompt("Klucz API") || key) : switchKey(e.target.value)}>
+                {DEV_IDENTITIES.map((d) => <option key={d.key} value={d.key}>{d.label}</option>)}
+                <option value="custom">Własny klucz API…</option>
+              </select>
+            </div>
+          </div>
+        </aside>
+        {menu && <div className="scrim" onClick={() => setMenu(false)} />}
+        <header className="top">
+          <button className="menu-btn" onClick={() => setMenu((m) => !m)} aria-label="Menu"><Icon.menu /></button>
+          <div className="crumb">{areaLabel ? <>Obszary wiedzy / <b>{areaLabel}</b></> : <>Knowledge Topology / <b>{TITLES[route.view] ?? TITLES.overview}</b></>}</div>
+          <button className="search" onClick={() => setPalette(true)} aria-label="Szukaj">
+            <Icon.search /><span className="txt">Szukaj obszaru, dokumentu, zgłoszenia…</span><span className="kbd">⌘K</span>
+          </button>
+          {topology && <span className="snap" title={`Algorytm ${topology.algorithm_version} · ${topology.embedding_model}`}>Snapshot {fmtDate(topology.created_at)}</span>}
+        </header>
+        <main className={route.view === "universe" ? "full-main" : undefined}>{body}</main>
+      </div>
+      {palette && <Palette onClose={() => setPalette(false)} />}
+    </DataCtx.Provider>
   );
 }

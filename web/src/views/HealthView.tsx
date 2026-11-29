@@ -1,52 +1,37 @@
-import { useState } from "react";
-import type { AreaNode, MetricName, Topology } from "../types";
+import { useMemo } from "react";
+import { classOf } from "../engine/core";
+import { CLASS_LABEL, METRIC_HELP_PL, METRIC_PL, barColor, cellBg } from "../i18n";
+import { useData } from "../store";
 import { METRICS } from "../types";
-import { METRIC_HELP, fmt, scoreColor } from "../util";
 
-export default function HealthView({ topology, onOpenArea }: { topology: Topology; onOpenArea: (k: string) => void }) {
-  const [cell, setCell] = useState<{ node: AreaNode; metric: MetricName } | null>(null);
-  const rows = [...topology.nodes].sort((a, b) => (a.health ?? 101) - (b.health ?? 101));
-  const m = cell?.node.metrics?.[cell.metric];
+export default function HealthView() {
+  const d = useData();
+  const rows = useMemo(() => [...d.scene.areas].sort((a, b) => (a.health ?? 101) - (b.health ?? 101)), [d.scene]);
   return (
     <div className="page">
-      <h1>Knowledge health</h1>
-      <p className="lead">Eight independent dimensions per area — never one hidden score. Italic cells are <i>estimated</i> (heuristics or missing reference model), not measured. Click a cell for its evidence.</p>
-      <div className="grid2" style={{ gridTemplateColumns: "1.7fr 1fr" }}>
-        <div className="card" style={{ overflowX: "auto" }}>
-          <table className="matrix">
-            <thead><tr><th>Area</th>{METRICS.map((x) => <th key={x} title={METRIC_HELP[x]} style={{ textTransform: "capitalize" }}>{x}</th>)}<th>Health</th></tr></thead>
-            <tbody>
-              {rows.map((n) => (
-                <tr key={n.stable_key}>
-                  <td className="lbl"><a href="#" onClick={(e) => { e.preventDefault(); onOpenArea(n.stable_key); }}>{n.label}</a><div className="faint" style={{ fontSize: 11, fontWeight: 400 }}>{n.document_count} docs</div></td>
-                  {METRICS.map((x) => {
-                    const v = n.metrics?.[x];
-                    return (
-                      <td key={x} className={v && !v.measured ? "est" : ""} onClick={() => n.metrics && setCell({ node: n, metric: x })}
-                          style={{ background: v ? scoreColor(v.score, 0.16) : "#1e293b", color: v ? scoreColor(v.score) : "#64748b",
-                                   outline: cell?.node === n && cell.metric === x ? "1px solid #fff" : undefined }}>
-                        {v ? fmt(v.score) : "—"}
-                      </td>
-                    );
+      <div className="head"><div><span className="eyebrow">Kondycja wiedzy</span><h1>Osiem wymiarów, bez jednej ukrytej oceny</h1>
+        <p>Kursywa oznacza wartość szacowaną (heurystyka albo brak wzorca oczekiwanej wiedzy). Najedź na nagłówek, żeby zobaczyć, jak liczony jest wymiar. Kliknij wiersz, aby otworzyć obszar.</p></div></div>
+      <div className="card scroll-x">
+        <table className="matrix">
+          <thead><tr><th>Obszar</th>{METRICS.map((m) => <th key={m} title={METRIC_HELP_PL[m]}>{METRIC_PL[m]}</th>)}<th>Health</th></tr></thead>
+          <tbody>
+            {rows.map((a) => {
+              const n = d.nodeByKey.get(a.key);
+              return (
+                <tr key={a.key} onClick={() => d.go("area", a.key)} style={{ cursor: "pointer" }}>
+                  <td><div className="ar">{d.thumbs[a.key] ? <img src={d.thumbs[a.key]} alt="" /> : <span className="ph" />}<div><b>{a.label}</b><br /><span className="faint small">{a.size} dok. · {CLASS_LABEL[classOf(a)]}</span></div></div></td>
+                  {METRICS.map((m) => {
+                    const v = n?.metrics?.[m];
+                    const s = v?.score ?? null;
+                    return <td key={m} className="c" title={v ? `pewność ${v.confidence.toFixed(2)} · próbka ${v.sample_size}` : "ukryte"}
+                               style={{ background: cellBg(s), color: barColor(s), fontStyle: v && !v.measured ? "italic" : undefined }}>{s === null ? "—" : Math.round(s)}</td>;
                   })}
-                  <td style={{ color: scoreColor(n.health), cursor: "default" }}>{fmt(n.health)}</td>
+                  <td className="c" style={{ color: barColor(a.health) }}>{a.health === null ? "—" : Math.round(a.health)}</td>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        <div className="card">
-          {cell && m ? (
-            <>
-              <div className="faint" style={{ fontSize: 12 }}>{cell.node.label}</div>
-              <h3 style={{ fontSize: 16, textTransform: "capitalize" }}>{cell.metric}: {fmt(m.score)}/100</h3>
-              <p className="muted">{METRIC_HELP[cell.metric]}</p>
-              <p className="mono">confidence {m.confidence} · sample size {m.sample_size} · {m.measured ? "measured" : "estimated"}</p>
-              <h3>Signals</h3>
-              <pre className="code">{JSON.stringify(m.signals, null, 2)}</pre>
-            </>
-          ) : <div className="muted">Select a cell to see the signals that produced the score.</div>}
-        </div>
+              );
+            })}
+          </tbody>
+        </table>
       </div>
     </div>
   );

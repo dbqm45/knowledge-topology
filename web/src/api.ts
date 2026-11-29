@@ -2,10 +2,10 @@ const BASE = (import.meta.env.VITE_API_URL as string | undefined) ?? "";
 const KEY_STORAGE = "kt.apiKey";
 
 export const DEV_IDENTITIES = [
-  { key: "dev-admin-key", label: "Admin / auditor (privileged map)" },
-  { key: "dev-engineering-key", label: "Eva — Engineering" },
-  { key: "dev-hr-key", label: "Harry — People Ops" },
-  { key: "dev-agent-key", label: "AI agent (engineering scope)" },
+  { key: "dev-admin-key", label: "Admin / audytor (pełna mapa)" },
+  { key: "dev-engineering-key", label: "Eva · Engineering" },
+  { key: "dev-hr-key", label: "Harry · People Ops" },
+  { key: "dev-agent-key", label: "Agent AI (zakres engineering)" },
 ];
 
 export function getApiKey(): string {

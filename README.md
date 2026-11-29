@@ -35,8 +35,12 @@ z metryką, dokumentami i zgłoszeniem (issue). Rozmiar obszaru = skala wiedzy, 
   (np. „to źródło jest sprzeczne z innym”).
 - **REST API** (`/api/v1`, FastAPI, OpenAPI pod `/docs`) i **serwer MCP** (15 narzędzi, stdio lub HTTP) —
   oba na tej samej warstwie usług domenowych.
-- **Web UI** (React + Three.js): Overview, Universe 3D ⇄ Graph 2D, mapa obszaru z „Explain this connection”,
-  macierz Health, Issue Explorer z workflow, Evolution (porównanie snapshotów), Sources, Agent access.
+- **Web UI „Observatory”** (React + Three.js, po polsku): każdy obszar to interaktywna bryła 3D liczona z metryk
+  (sfera = spójna wiedza, deformacja = luki i konflikty, kłębek = chaos), z poświatą, przelotem kamery,
+  klikalnymi dokumentami i morfingiem między snapshotami. Widoki: Przegląd, Universe 3D ⇄ 2D, Obszar
+  (bryła 3D ⇄ mapa dokumentów z „dlaczego połączone”), Kondycja wiedzy, Zgłoszenia z workflow, Ewolucja,
+  Źródła, Dostęp agentów, wyszukiwanie i paleta ⌘K. Bez WebGL działa w trybie 2D; respektuje
+  `prefers-reduced-motion`. Logo i ikony generuje `npm run brand` (`web/src/brand/logo.ts`).
 - **Bezpieczeństwo od pierwszego dnia**: ACL w wyszukiwaniu, grafie, mapie, metrykach, issues i MCP;
   obszary częściowo widoczne nie ujawniają metryk ani kształtu; 404 nieodróżnialne od braku uprawnień; audyt.
 - **32 testy** (parsowanie, ingestion, jakość topologii na oznaczonym korpusie, 7 scenariuszy ACL, API,

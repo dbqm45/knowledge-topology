@@ -1,75 +1,82 @@
-import { useEffect, useState } from "react";
-import { api } from "../api";
-import ShapeSvg from "../components/ShapeSvg";
-import type { Change, Issue, Snapshot, Topology } from "../types";
-import { SHAPE_LABEL, fmt } from "../util";
+import { useMemo } from "react";
+import { classOf } from "../engine/core";
+import { universeScene } from "../engine/universe";
+import { CLASS_COLOR, CLASS_LABEL, barColor } from "../i18n";
+import { useData } from "../store";
+import ChangeLine from "../ui/ChangeLine";
+import IssueItem from "../ui/IssueItem";
+import Stage from "../ui/Stage";
 
-export default function OverviewView({ topology, onOpenArea, onOpenIssue, go }: {
-  topology: Topology; onOpenArea: (k: string) => void; onOpenIssue: (id: string) => void; go: (v: string) => void;
-}) {
-  const [issues, setIssues] = useState<Issue[]>([]);
-  const [changes, setChanges] = useState<Change[] | null>(null);
-  useEffect(() => {
-    api<Issue[]>("/api/v1/issues?status=open").then(setIssues).catch(() => setIssues([]));
-    api<Snapshot[]>("/api/v1/snapshots?limit=2").then((s) => {
-      if (s.length > 1) api<{ changes: Change[] }>(`/api/v1/evolution/compare?from_snapshot_id=${s[1].snapshot_id}&to_snapshot_id=${s[0].snapshot_id}`)
-        .then((c) => setChanges(c.changes)).catch(() => setChanges([]));
-      else setChanges([]);
-    }).catch(() => setChanges([]));
-  }, [topology.snapshot_id]);
-  const measured = topology.nodes.filter((n) => n.health !== null);
-  const avg = measured.length ? measured.reduce((s, n) => s + n.health! * n.document_count, 0) / measured.reduce((s, n) => s + n.document_count, 0) : null;
-  const sev = (s: string) => issues.filter((i) => i.severity === s).length;
+const greeting = () => { const h = new Date().getHours(); return h < 5 || h >= 18 ? "Dobry wieczór" : "Dzień dobry"; };
+
+export default function OverviewView() {
+  const d = useData();
+  const { scene, topology, issues, changes } = d;
+  const sorted = useMemo(() => [...scene.areas].sort((a, b) => (a.health ?? 101) - (b.health ?? 101)), [scene]);
+  const high = issues.filter((i) => i.severity === "high").length, med = issues.filter((i) => i.severity === "medium").length, low = issues.length - high - med;
+  const measured = scene.areas.filter((a) => a.health !== null);
+  const docsM = measured.reduce((s, a) => s + a.size, 0);
+  const avg = docsM ? measured.reduce((s, a) => s + (a.health ?? 0) * a.size, 0) / docsM : null;
+  const worst = sorted.find((a) => a.health !== null);
+  const name = d.me?.id.replace(/^[a-z]+:/, "");
+  const top = [...issues].sort((a, b) => ["high", "medium", "low"].indexOf(a.severity) - ["high", "medium", "low"].indexOf(b.severity) || b.confidence - a.confidence).slice(0, 5);
+
   return (
     <div className="page">
-      <h1>Organisational knowledge at a glance</h1>
-      <p className="lead">Snapshot {new Date(topology.created_at).toLocaleString()} · algorithm {topology.algorithm_version} · embeddings {topology.embedding_model}</p>
-      <div className="kpis">
-        <div className="kpi"><div className="v">{topology.summary.documents}</div><div className="l">documents you can see</div></div>
-        <div className="kpi"><div className="v">{topology.summary.areas}</div><div className="l">knowledge areas · {topology.summary.unassigned} orphan docs</div></div>
-        <div className="kpi"><div className="v">{fmt(avg)}</div><div className="l">health index (document-weighted)</div></div>
-        <div className="kpi"><div className="v">{issues.length}</div><div className="l"><span className="sev high">{sev("high")} high</span> · <span className="sev medium">{sev("medium")} medium</span> · <span className="sev low">{sev("low")} low</span></div></div>
+      <div className="head">
+        <div>
+          <span className="eyebrow">Przegląd</span>
+          <h1>{greeting()}{name ? `, ${name}` : ""}</h1>
+          <p>Mapa wiedzy organizacji po ostatniej synchronizacji.{worst && worst.health! < 80 && <> Najwięcej uwagi wymaga obszar <a href={`#/area/${worst.key}`}>{worst.label}</a>.</>}</p>
+        </div>
+      </div>
+      <div className="ov-top">
+        <Stage className="card hero3d" deps={[scene]} setup={universeScene({ after: scene, cam: [0, 11, 22], onPick: (k) => d.go("area", k) })}>
+          <div className="over"><div><h2>Knowledge Universe</h2><p>Kliknij bryłę, żeby wejść w obszar. Przeciągnij, aby obrócić.</p></div><a className="btn primary" href="#/universe">Pełny ekran →</a></div>
+        </Stage>
+        <div className="kpis">
+          <div className="card kpi"><div className="v">{topology.summary.documents}</div><div className="l">dokumentów w mapie</div></div>
+          <div className="card kpi"><div className="v">{scene.areas.length}</div><div className="l">obszarów{topology.summary.unassigned ? ` · ${topology.summary.unassigned} bez obszaru` : ""}</div></div>
+          <div className="card kpi"><div className="v" style={{ color: barColor(avg) }}>{avg === null ? "—" : Math.round(avg)}</div><div className="l">health ważone dokumentami</div></div>
+          <div className="card kpi"><div className="v">{topology.edges.length}</div><div className="l">zależności między obszarami</div></div>
+          <div className="card kpi wide">
+            <div className="v">{issues.length} <span className="unit">otwartych zgłoszeń</span></div>
+            <div className="sevbar"><span style={{ flex: high, background: "var(--conflict)" }} /><span style={{ flex: med, background: "var(--stale)" }} /><span style={{ flex: low, background: "#8fb4ff" }} /></div>
+            <div className="l"><span className="sev high">{high} wysokie</span> · <span className="sev medium">{med} średnie</span> · <span className="sev low">{low} niskie</span></div>
+          </div>
+        </div>
+      </div>
+      <div className="card">
+        <h2>Obszary wiedzy <span className="hint-inline">sortowane od najsłabszej kondycji</span></h2>
+        <div className="areas">
+          {sorted.map((a) => {
+            const c = classOf(a);
+            return (
+              <a key={a.key} className="card area-card" href={`#/area/${a.key}`}>
+                {d.thumbs[a.key] ? <img className="thumb" src={d.thumbs[a.key]} alt={`Bryła obszaru ${a.label}: ${CLASS_LABEL[c]}`} /> : <div className="thumb" />}
+                <div className="meta">
+                  <b>{a.label}</b>
+                  <div className="row"><span className="pill" style={{ color: CLASS_COLOR[c] }}>{CLASS_LABEL[c]}</span><span className="h" style={{ color: barColor(a.health) }}>{a.health === null ? "—" : Math.round(a.health)}</span></div>
+                  <div className="row">{a.size} dokumentów · {a.issues} zgłoszeń</div>
+                </div>
+              </a>
+            );
+          })}
+        </div>
       </div>
       <div className="grid2">
         <div className="card">
-          <h3>Knowledge areas <span className="faint">(sorted by health)</span></h3>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))", gap: 10 }}>
-            {[...topology.nodes].sort((a, b) => (a.health ?? 101) - (b.health ?? 101)).map((n) => (
-              <div key={n.stable_key} className="item" style={{ border: "1px solid var(--line)", borderRadius: 10, padding: 10, cursor: "pointer", background: "var(--bg)" }}
-                   onClick={() => onOpenArea(n.stable_key)}>
-                <div style={{ display: "flex", justifyContent: "center" }}><ShapeSvg geometry={n.geometry} size={110} /></div>
-                <b style={{ fontSize: 13 }}>{n.label}</b>
-                <div className="faint" style={{ fontSize: 11.5 }}>{SHAPE_LABEL[n.geometry.shape_class]} · {n.document_count} docs · {n.health === null ? "restricted" : `health ${Math.round(n.health)}`}</div>
-              </div>
-            ))}
+          <h2>Najważniejsze zgłoszenia <a className="more" href="#/issues">Wszystkie →</a></h2>
+          <div className="list">
+            {top.map((i) => <IssueItem key={i.id} issue={i} area={d.areaOfIssue(i)?.label} onClick={() => d.go("issues", i.id)} />)}
+            {!top.length && <div className="dim">Brak otwartych zgłoszeń.</div>}
           </div>
-          <p style={{ marginTop: 12 }}><button className="btn" onClick={() => go("universe")}>Explore the Universe →</button></p>
         </div>
-        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-          <div className="card">
-            <h3>Most important issues</h3>
-            <div className="list">
-              {issues.slice(0, 6).map((i) => (
-                <div key={i.id} className="item" onClick={() => onOpenIssue(i.id)}>
-                  <span className={`sev ${i.severity}`}>{i.severity}</span> <span className="faint" style={{ fontSize: 11 }}>{i.issue_type} · confidence {fmt(i.confidence, 2)}</span>
-                  <div style={{ fontSize: 12.5 }}>{i.title}</div>
-                </div>
-              ))}
-              {issues.length === 0 && <div className="muted">No open issues visible to you.</div>}
-            </div>
-          </div>
-          <div className="card">
-            <h3>Recent evolution</h3>
-            {changes === null ? <div className="muted">…</div> : changes.length === 0 ? <div className="muted">Only one snapshot so far.</div> : (
-              <div className="list">
-                {changes.slice(0, 6).map((c, i) => (
-                  <div key={i} className="explain"><b>{c.type.replace("_", " ")}</b> · {c.label}
-                    {c.health?.from != null && c.health?.to != null && <span className="faint"> · health {fmt(c.health.from)} → {fmt(c.health.to)}</span>}
-                  </div>
-                ))}
-                <button className="btn small" onClick={() => go("evolution")}>Open evolution →</button>
-              </div>
-            )}
+        <div className="card">
+          <h2>Ostatnia ewolucja <a className="more" href="#/evolution">Odtwórz →</a></h2>
+          <div className="list">
+            {changes.slice(0, 6).map((c, i) => <ChangeLine key={i} c={c} />)}
+            {!changes.length && <div className="dim">{d.snapshots.length > 1 ? "Brak zmian między dwoma ostatnimi snapshotami." : "Jeden snapshot. Zmiany pojawią się po kolejnej synchronizacji."}</div>}
           </div>
         </div>
       </div>

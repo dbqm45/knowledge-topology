@@ -1,42 +1,55 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import { barColor, reasonPL, titlePL } from "../i18n";
+import { useData } from "../store";
 import type { SearchResult } from "../types";
-import { ago } from "../util";
 
-export default function SearchView({ query, onOpenArea, onOpenIssue }: { query: string; onOpenArea: (k: string) => void; onOpenIssue: (id: string) => void }) {
+export default function SearchView({ query }: { query: string }) {
+  const d = useData();
   const [res, setRes] = useState<SearchResult | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [q, setQ] = useState(query);
   useEffect(() => {
-    setRes(null); setErr(null);
+    setRes(null); setErr(null); setQ(query);
     if (query) api<SearchResult>("/api/v1/search", { method: "POST", body: JSON.stringify({ query, retrieval: { top_k: 10 } }) }).then(setRes).catch((e) => setErr(e.message));
   }, [query]);
   return (
     <div className="page">
-      <h1>Search: “{query}”</h1>
+      <div className="head"><div><span className="eyebrow">Wyszukiwanie</span><h1>{query ? `„${query}”` : "Zadaj pytanie wiedzy"}</h1>
+        <p>Wyszukiwanie hybrydowe (semantyka + słowa kluczowe + encje) z cytowanymi fragmentami. Widzisz tylko to, do czego masz dostęp.</p></div></div>
+      <form className="row-wrap" onSubmit={(e) => { e.preventDefault(); if (q.trim()) d.go("search", q.trim()); }}>
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Np. ile razy ponawiamy nieudane płatności kartą?" style={{ flex: "1 1 360px" }} aria-label="Zapytanie" />
+        <button className="btn primary">Szukaj</button>
+      </form>
       {err && <p className="error">{err}</p>}
-      {!res ? <p className="muted">Searching…</p> : (
+      {query && !res && !err && <p className="dim">Szukam…</p>}
+      {res && (
         <div className="grid2">
-          <div className="list">
-            {res.results.length === 0 && <div className="muted">Nothing relevant that you are allowed to see.</div>}
+          <div className="card">
+            <h2>Wyniki <span className="hint-inline">{res.results.length} dokumentów · ~{res.usage.estimated_tokens} tokenów</span></h2>
+            {res.warnings.map((w) => <div key={w.issue_id} className="quote"><span className={`sev ${w.severity}`}>ostrzeżenie</span> {titlePL(w.message)} <a href={`#/issues/${w.issue_id}`}>zgłoszenie →</a></div>)}
             {res.results.map((r) => (
-              <div key={r.document_id} className="card">
-                <div className="row"><b>{r.uri ? <a href={r.uri} target="_blank" rel="noreferrer">{r.title} ↗</a> : r.title}</b><span className="spacer" /><span className="mono faint">{r.score}</span></div>
-                <div className="faint" style={{ fontSize: 11.5 }}>{r.retrieval_reasons.join(" · ")} · owner {r.owner ?? "—"} · updated {ago(r.updated_at)}</div>
-                {r.evidence.map((e) => <div key={e.chunk_id} className="quote">{e.section && <div className="faint" style={{ fontSize: 11 }}>{e.section}</div>}{e.quote}</div>)}
+              <div key={r.document_id} className="quote ok">
+                {r.uri ? <a href={r.uri} target="_blank" rel="noreferrer"><b>{r.title}</b> ↗</a> : <b>{r.title}</b>} <span className="faint mono small">· {r.retrieval_reasons.map(reasonPL).join(", ")} · {r.score}</span>
+                {r.evidence.map((e) => <div key={e.chunk_id} className="dim" style={{ marginTop: 4 }}>{e.section && <span className="faint">{e.section}: </span>}{e.quote}</div>)}
               </div>
             ))}
+            {!res.results.length && <div className="dim">Brak wyników.</div>}
           </div>
-          <div className="list">
-            {res.warnings.length > 0 && (
-              <div className="card"><h3>Quality warnings</h3>
-                {res.warnings.map((w) => <div key={w.issue_id} className="item" onClick={() => onOpenIssue(w.issue_id)}><span className={`sev ${w.severity}`}>{w.type}</span> {w.message}</div>)}
-              </div>
-            )}
-            <div className="card"><h3>Areas</h3>
-              {res.related_areas.map((a) => <div key={a.stable_key} className="item" onClick={() => onOpenArea(a.stable_key)}>{a.label ?? "(partially visible area)"}</div>)}
+          <div className="card">
+            <h2>Powiązane obszary</h2>
+            <div className="list">
+              {res.related_areas.map((a) => (
+                <a key={a.domain_id} className="item" href={`#/area/${a.stable_key}`}>
+                  <div className="t">{a.label ?? a.stable_key}</div>
+                  <div className="top-row">health <span style={{ color: barColor(a.health) }}>{a.health === null ? "—" : Math.round(a.health)}</span></div>
+                </a>
+              ))}
             </div>
-            <div className="card"><h3>Entities</h3><div className="row">{res.related_entities.map((e) => <span key={e.id} className="pill">{e.name}</span>)}</div></div>
-            <div className="card mono faint">{res.usage.returned_chunks} chunks · ~{res.usage.estimated_tokens} tokens</div>
+            {res.related_entities.length > 0 && <>
+              <div className="eyebrow" style={{ margin: "16px 0 8px" }}>Encje</div>
+              <div className="row-wrap">{res.related_entities.map((e) => <span key={e.id} className="pill" style={{ color: "var(--ink-dim)" }}>{e.name} · {e.mentions}</span>)}</div>
+            </>}
           </div>
         </div>
       )}
